@@ -1,6 +1,6 @@
 # G2 歌词桥接（g2-md3-lyrics）
 
-把手机上 **MD3Music** 或 **网易云音乐** 正在播放的歌词，实时投到 **Even G2 智能眼镜**上：上一句 / 当前句（更亮）/ 下一句，只显示原文。
+把手机上 **MD3Music**、**网易云音乐** 或 **酷狗概念版** 正在播放的歌词，实时投到 **Even G2 智能眼镜**上：上一句 / 当前句（更亮）/ 下一句，只显示原文。
 
 手机端同时提供一个**实时预览页**，可以对着眼镜核对当前应该显示的三行内容、桥接状态和运行日志。
 
@@ -29,7 +29,7 @@ G2 眼镜：上一句 / 当前句 / 下一句（通过 Bluetooth 通道下发文
 
 设计取舍：
 
-- **不改播放器源码**（MD3Music 是 AGPL-3.0，网易云是闭源），所有逻辑都在 LSPosed 模块里运行时注入。
+- **不改播放器源码**（MD3Music 是 AGPL-3.0，网易云与酷狗都是闭源），所有逻辑都在 LSPosed 模块里运行时注入。
 - **抗 R8 混淆**：MD3Music 6.3.0 的 release 包把歌词入口方法内联掉了，所以主策略改成挂 Flutter 的**通道分发器**（`setSong` 入口），按 `Result` 形态做结构识别；另有「按名字找 Companion」「按签名扫 Service」两条兜底。
 - **网易云走另一条路**：它发给界面的不是 Map 而是模型对象，模块同时挂 `LyricInfo`（已解析的 `sortLines`）与 `LyricData` 的原始歌词字符串（`getLrc` / `getYrc` / `getRealLyric`），自己解析 LRC/YRC，且**主动跳过**罗马音、翻译、视频字幕三条支线，避免把拼音串推到眼镜上。
 - **只走回环**：服务绑定 `127.0.0.1:21771` 与 `[::1]:21771`（双栈），外部访问不到。
@@ -46,7 +46,7 @@ G2 眼镜：上一句 / 当前句 / 下一句（通过 Bluetooth 通道下发文
 | --- | --- |
 | 手机 | Android，**已 root**，能装 LSPosed（本项目在小米 17 Ultra / Android 17 / SukiSU Ultra 上验证） |
 | 框架 | **LSPosed 2.1.1**（Zygisk 版或对应变体，能正常给应用配作用域） |
-| 音乐 App | **MD3Music 6.3.0**（`com.md3music.md3music` 精简版 / `com.apple.android.music` 随身听兼容版）<br>或 **网易云音乐 9.5.70**（`com.netease.cloudmusic`） |
+| 音乐 App | **MD3Music 6.3.0**（`com.md3music.md3music` 精简版 / `com.apple.android.music` 随身听兼容版）<br>或 **网易云音乐 9.5.70**（`com.netease.cloudmusic`）<br>或 **酷狗概念版 3.0.0**（`com.kugou.android.lite`） |
 | 眼镜 | **Even G2**，固件 2.4.1.4 |
 | 手机 App | **Even Realities App 2.4.0**（插件 `min_app_version` 就是 2.4.0） |
 
@@ -97,6 +97,22 @@ G2 眼镜：上一句 / 当前句 / 下一句（通过 Bluetooth 通道下发文
 - 回环端口是**单实例**的：MD3Music 与网易云同时播放时，后启动的那个抢不到端口（服务不会崩，只是那个 App 不提供歌词）。听谁就只开谁最稳。
 - 网易云的歌词来自它的 `LyricInfo/LyricData`，所以只要 App 里能看到歌词（播放页、锁屏歌词、状态栏歌词任一处），桥接就能拿到整首；纯音乐 / 无版权歌词的曲子仍然没有内容可推。
 
+### 3.2 酷狗概念版（0.3.8 起）
+
+1. 同一个 APK，LSPosed 的作用域里**额外勾上「酷狗概念版」**（`com.kugou.android.lite`）。
+2. 强行停止酷狗再打开，放一首歌，`/v1/health` 会显示 `"package":"com.kugou.android.lite"`。
+3. 插件里「桥接」一行写成「已连通（酷狗概念版）」。
+
+酷狗的难点在于**一首歌跨了三个进程**，模块为此做了两件事：
+
+- 酷狗从不把 LRC 交给上层，它自己解密 `krc` 二进制再填进 `com.kugou.framework.lyric.LyricData`（字段被混淆成 `c`/`d`/`e`/`f`/`g`，但类型没变：`long[]` 行时间、`String[][]` 行文本、`long[][]` 逐字时间）。模块挂这个模型的无参 getter，自己按「下一行起点 = 本行终点」还原时间轴，所以只要 App 里出现歌词页或桌面歌词，整首歌词就能拿到。
+- 歌词在 `.message` 进程、MediaSession（歌名/歌手/进度）在 `.support` 进程、而 21771 端口只能被一个进程占用。模块让**每个进程都把各自那部分用回环 HTTP 推给端口持有者**（`/v1/lyrics-forward`、`/v1/playback`），所以不管最后是哪个进程抢到端口，插件看到的都是完整数据。
+
+注意：
+
+- 纯音乐、以及部分只有音频没有歌词的电台曲目，仍然没有内容可推（App 里会提示「纯音乐，请欣赏」）。
+- 酷狗的电台播放偶尔不刷新 MediaSession 的标题，插件会沿用上一首的歌名；此时歌词和进度是对的，切到下一首通常就恢复。
+
 ---
 
 ## 4. 日常使用
@@ -131,7 +147,7 @@ src/           插件源码：core(纯逻辑) / bridge-client(轮询) / renderer
 index.html     手机端预览页
 app.json       插件清单（package_id / 版本 / 网络白名单 / 最低 App 版本）
 tests/         插件单测与真实 HTTP 传输测试
-lsp-module/    LSPosed 模块源码：Md3LyricsHook(注入+回环服务) / NeteaseLyricHook(网易云) / LyricMapParser(歌词 Map 解析)
+lsp-module/    LSPosed 模块源码：Md3LyricsHook(注入+回环服务) / NeteaseLyricHook(网易云) / KugouLyricHook + PlaybackReporter + LyricsForwarder(酷狗) / LyricMapParser(歌词 Map 解析)
 scripts/       build.mjs(插件构建) / build-apk.ps1(APK 全链路) / serve-dev.ps1(局域网开发模式)
 docs/          安装细节、开发调试、截图
 ```

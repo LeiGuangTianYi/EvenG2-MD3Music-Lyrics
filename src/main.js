@@ -41,6 +41,7 @@ function describeError(error) {
 /** The bridge reports which music app it is running inside. */
 function describeSource(pkg) {
   if (pkg === 'com.netease.cloudmusic') return '（网易云音乐）';
+  if (pkg === 'com.kugou.android.lite') return '（酷狗概念版）';
   if (pkg === 'com.md3music.md3music' || pkg === 'com.apple.android.music') return '（MD3Music）';
   return '';
 }

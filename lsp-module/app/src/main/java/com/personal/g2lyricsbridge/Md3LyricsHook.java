@@ -77,10 +77,13 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
      */
     private static final Set<String> TARGET_PACKAGES = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList("com.md3music.md3music", "com.apple.android.music",
-                    "com.netease.cloudmusic")));
+                    "com.netease.cloudmusic", "com.kugou.android.lite")));
 
     /** NetEase Cloud Music: a different lyric pipeline (model objects, not a Dart Map). */
     private static final String NETEASE = "com.netease.cloudmusic";
+
+    /** Kugou Music concept edition: KRC decrypted to a Parcelable model, never plain LRC. */
+    private static final String KUGOU_LITE = "com.kugou.android.lite";
 
     /** Fast path: present in the 6.3.0 release; absent (renamed) in 6.4.1. */
     private static final String[] DISPATCHER_CANDIDATES = {"androidx.lifecycle.m"};
@@ -95,6 +98,15 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!TARGET_PACKAGES.contains(lpparam.packageName)) return;
+
+        // Kugou spreads one session over three processes (UI, .message, .support). Every one of them
+        // reports its MediaSession, and every one of them may own the bridge port, so playback is
+        // published to the port owner instead of being written to a local store that may be a
+        // different process than the one serving the plugin.
+        if (KUGOU_LITE.equals(lpparam.packageName)) {
+            PlaybackReporter.install(lpparam.classLoader);
+        }
+
         synchronized (Md3LyricsHook.class) {
             if (booted) return;
             booted = true;
@@ -108,6 +120,8 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
         hookPlaybackState(lpparam, store);
         if (NETEASE.equals(lpparam.packageName)) {
             NeteaseLyricHook.install(lpparam.classLoader, store);
+        } else if (KUGOU_LITE.equals(lpparam.packageName)) {
+            KugouLyricHook.install(lpparam.classLoader, store);
         } else {
             hookLyricSource(lpparam, store);
         }
@@ -764,6 +778,58 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
             }
         }
 
+        /**
+         * Remote playback snapshot posted by another process of the same app (Kugou keeps its
+         * MediaSession in {@code :support}). Fields are optional; anything missing keeps the
+         * previous value so a late position update cannot wipe the title.
+         */
+        void applyRemotePlayback(String body) {
+            if (body == null || body.isEmpty()) return;
+            try {
+                JSONObject json = new JSONObject(body);
+                String newTitle = json.optString("title", "");
+                String newArtist = json.optString("artist", "");
+                long newDuration = json.optLong("durationMs", 0L);
+                long position = json.optLong("positionMs", 0L);
+                boolean playingNow = json.optBoolean("isPlaying", false);
+                double speed = json.optDouble("speed", 1.0d);
+                if (speed <= 0) speed = 1.0d;
+                synchronized (lock) {
+                    if (!newTitle.isEmpty()) title = newTitle;
+                    if (!newArtist.isEmpty()) artist = newArtist;
+                    if (newDuration > 0) durationMs = newDuration;
+                    anchorPositionMs = Math.max(0, position);
+                    anchorUptimeMs = SystemClock.elapsedRealtime();
+                    anchorSpeed = playingNow ? speed : 0.0d;
+                    playing = playingNow;
+                    revision++;
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "bad remote playback payload", error);
+            }
+        }
+
+        /**
+         * Lyric timeline published by another process of the same app (Kugou parses lyrics in
+         * {@code .message} while the player runs in {@code .support}).
+         */
+        void applyRemoteLyrics(String body) {
+            if (body == null || body.isEmpty()) return;
+            try {
+                JSONObject json = new JSONObject(body);
+                List<LyricMapParser.Line> parsed = LyricsForwarder.parse(json);
+                if (parsed.size() < 2) return;
+                String detail = json.optString("detail", "");
+                synchronized (lock) {
+                    lines = parsed;
+                    if (!detail.isEmpty()) status = detail;
+                    revision++;
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "bad remote lyrics payload", error);
+            }
+        }
+
         void setPlaybackArgs(Long positionMs, Boolean isPlaying) {
             long position = positionMs == null ? 0 : Math.max(0, positionMs);
             boolean playingNow = isPlaying != null && isPlaying;
@@ -949,6 +1015,28 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
                 String path = parts.length > 1 ? parts[1] : "/";
 
                 if ("OPTIONS".equals(method)) {
+                    writeResponse(out, "204 No Content", "");
+                    return;
+                }
+                if ("POST".equals(method) && path.startsWith("/v1/lyrics-forward")) {
+                    StringBuilder body = new StringBuilder();
+                    for (int i = 0; i < contentLength; i++) {
+                        int ch = reader.read();
+                        if (ch < 0) break;
+                        body.append((char) ch);
+                    }
+                    store.applyRemoteLyrics(body.toString());
+                    writeResponse(out, "204 No Content", "");
+                    return;
+                }
+                if ("POST".equals(method) && path.startsWith("/v1/playback")) {
+                    StringBuilder body = new StringBuilder();
+                    for (int i = 0; i < contentLength; i++) {
+                        int ch = reader.read();
+                        if (ch < 0) break;
+                        body.append((char) ch);
+                    }
+                    store.applyRemotePlayback(body.toString());
                     writeResponse(out, "204 No Content", "");
                     return;
                 }

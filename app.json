@@ -2,14 +2,14 @@
   "package_id": "com.personal.g2lyricsbridge",
   "edition": "202601",
   "name": "MD3 Lyrics",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "min_app_version": "2.4.0",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
     {
       "name": "network",
-      "desc": "Reads lyric state only from the lyric bridge running inside MD3Music or NetEase Cloud Music on this phone (loopback only).",
+      "desc": "Reads lyric state only from the lyric bridge running inside MD3Music, NetEase Cloud Music or Kugou concept edition on this phone (loopback only).",
       "whitelist": [
         "http://127.0.0.1:21771",
         "http://localhost:21771"

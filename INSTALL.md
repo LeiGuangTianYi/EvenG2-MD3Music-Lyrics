@@ -21,6 +21,7 @@
 | LSPosed 已激活 | LSPosed 首页显示「已激活」，能进「模块」页 |
 | MD3Music 版本 | 精简版 **6.3.0**（`com.md3music.md3music`）或随身听兼容版 **6.4.1**（`com.apple.android.music`） |
 | 网易云音乐版本 | **9.5.70**（`com.netease.cloudmusic`），0.3.7 起支持 |
+| 酷狗概念版版本 | **3.0.0**（`com.kugou.android.lite`），0.3.8 起支持 |
 | Even App 版本 | Even Realities App **2.4.0** 或更高 |
 | 眼镜固件 | Even App → 设备 → 固件 **2.4.1.4** |
 
@@ -38,6 +39,7 @@
    - 随身听兼容版 → 勾 `com.apple.android.music`
    - 不确定就两个都勾（没装的那个不会有副作用，模块自己会判断）。
    - 用网易云 → 再勾上 **网易云音乐** `com.netease.cloudmusic`（0.3.7 起）。
+   - 用酷狗概念版 → 再勾上 **酷狗概念版** `com.kugou.android.lite`（0.3.8 起）。
 4. **强制停止 MD3Music**（设置 → 应用 → MD3Music → 强行停止），再重新打开；或直接重启手机。
 
 模块没有桌面图标，也不需要单独启动 —— 它只活在播放器进程里。
@@ -105,7 +107,7 @@ http://127.0.0.1:21771/v1/health
 ### 方式 A：Even Hub 网页端上传（推荐，一次装好长期可用）
 
 1. 电脑浏览器打开 Even Hub 开发者中心，登录后进入「我的项目」→「上传包」。
-2. 选 `g2-md3-lyrics.ehpk`，等它校验通过（页面会显示版本号 0.3.7）。
+2. 选 `g2-md3-lyrics.ehpk`，等它校验通过（页面会显示版本号 0.3.8）。
 3. 手机 Even App 里进入「**我的插件**」，找到 **MD3 Lyrics**，点安装/添加到眼镜。
 4. 在眼镜上打开该插件（或直接在手机上打开）。
 
