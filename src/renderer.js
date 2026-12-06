@@ -262,6 +262,23 @@ export function createRenderer(bridge, { logger = console, now = Date.now } = {}
     return false;
   }
 
+  /**
+   * 用户在眼镜上双击 = 主动退出。这里必须用 exitMode 1：交给宿主弹系统确认框，
+   * 用户点「确认」后宿主自己收页（随后会发 FOREGROUND_EXIT）。
+   * exitMode 0 只用于「已经确认过」或「我们自己要静默收页」的清理，不能拿来响应用户操作。
+   */
+  async function requestUserExit() {
+    if (!pageOpen) return false;
+    logger.info?.('[g2-lyrics] user exit requested -> system confirm dialog');
+    try {
+      await bridge.shutDownPageContainer(1);
+    } catch (error) {
+      logger.warn?.('[g2-lyrics] exit confirmation failed', error);
+      return false;
+    }
+    return true;
+  }
+
   async function close() {
     if (!pageOpen) return false;
     pageOpen = false;
@@ -278,6 +295,7 @@ export function createRenderer(bridge, { logger = console, now = Date.now } = {}
   return {
     update,
     close,
+    requestUserExit,
     reset() {
       forgetShown();
       lastPaintAt = 0; // 下一帧立刻整屏重绘

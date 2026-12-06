@@ -130,6 +130,9 @@ async function boot() {
         app.suppressAutoShow();
       } else if (type === 4) {
         app.onForegroundEnter();
+      } else if (type === 3) {
+        // 双击 = 用户要退出：交给宿主弹系统确认框，不能自己静默收页。
+        void app.requestExit();
       } else {
         app.onGlassesEvent();
       }

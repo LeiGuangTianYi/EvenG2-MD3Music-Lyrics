@@ -156,9 +156,23 @@ export function createLyricsApp({
     renderer.markClosed();
   }
 
+  /**
+   * 眼镜上双击：用户想退出。按 Even Hub 的约定，这里要请宿主弹系统确认框
+   * （shutDownPageContainer(1)），确认后才收页；不能直接静默关掉。
+   */
+  async function requestExit() {
+    const asked = await renderer.requestUserExit();
+    if (asked) {
+      // 确认框已经把决定权交给用户；在宿主真正收页之前不要再抢一次重绘。
+      suppressUntil = now() + SUPPRESS_MS;
+      reopenAt = 0;
+    }
+    return asked;
+  }
+
   function dispose() {
     disposed = true;
   }
 
-  return { tick, onGlassesEvent, onForegroundExit, onForegroundEnter, suppressAutoShow, dispose };
+  return { tick, onGlassesEvent, onForegroundExit, onForegroundEnter, suppressAutoShow, requestExit, dispose };
 }

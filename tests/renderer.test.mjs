@@ -190,3 +190,23 @@ test('a rejected create is retried once after a forced shutdown', async () => {
   await renderer.update({ previous: 'A', current: 'B', next: 'C' });
   assert.equal(renderer.isOpen, true);
 });
+
+test('a user exit asks the host for the system confirmation dialog, not a silent close', async () => {
+  const bridge = fakeBridge();
+  const renderer = createRenderer(bridge, { logger: silent });
+  await renderer.update({ previous: 'A', current: 'B', next: 'C' });
+
+  const asked = await renderer.requestUserExit();
+  assert.equal(asked, true);
+  const shutdowns = bridge.calls.filter((call) => call.type === 'shutdown');
+  assert.equal(shutdowns.length, 1);
+  // exitMode 1 = 主播弹确认框；0 只能用于确认之后或我们自己收页。
+  assert.equal(shutdowns[0].mode, 1);
+});
+
+test('a user exit on a closed page does nothing', async () => {
+  const bridge = fakeBridge();
+  const renderer = createRenderer(bridge, { logger: silent });
+  assert.equal(await renderer.requestUserExit(), false);
+  assert.equal(bridge.calls.length, 0);
+});

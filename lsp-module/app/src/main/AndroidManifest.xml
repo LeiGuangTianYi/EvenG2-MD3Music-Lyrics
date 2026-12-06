@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.personal.g2lyricsbridge"
-    android:versionCode="12"
-    android:versionName="0.3.8">
+    android:versionCode="13"
+    android:versionName="0.3.9">
 
     <!-- The bridge is a loopback ServerSocket, which still needs the Internet permission. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -19,3 +19,4 @@
         <meta-data android:name="xposedscope" android:resource="@array/xposedscope" />
     </application>
 </manifest>
+
