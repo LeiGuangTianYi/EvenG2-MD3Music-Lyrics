@@ -131,7 +131,7 @@ test('resume reopens immediately', async () => {
   assert.equal(renderer.state.updates.at(-1).current, '第三句');
 });
 
-test('an unreachable bridge behaves like a pause and never throws', async () => {
+test('an unreachable bridge keeps the page up for the grace window, then closes it', async () => {
   const { app, renderer, server, play, advance } = harness();
   play(0);
   await app.tick();
@@ -142,9 +142,35 @@ test('an unreachable bridge behaves like a pause and never throws', async () => 
   await app.tick();
   assert.equal(renderer.isOpen, true);
 
+  // 冻结/超时属于可恢复抖动：宽限期内最后一帧必须留在眼镜上。
+  advance(10_000);
+  await app.tick();
+  assert.equal(renderer.isOpen, true);
+
   advance(10_000);
   await app.tick();
   assert.equal(renderer.isOpen, false);
+});
+
+test('a closed page waits for a re-entry instead of hammering the host', async () => {
+  const { app, renderer, play, advance } = harness();
+  play(0);
+  await app.tick();
+  renderer.markClosed();
+  app.suppressAutoShow();
+  await app.tick();
+  assert.equal(renderer.isOpen, false);
+
+  // 同一会话里 create 永远返回 1，所以到点也不该再撞墙。
+  advance(30_000);
+  await app.tick();
+  assert.equal(renderer.isOpen, false, 'no doomed rebuild attempts while detached');
+
+  // 重新进入插件（FOREGROUND_ENTER）才恢复。
+  app.onForegroundEnter();
+  advance(10);
+  await app.tick();
+  assert.equal(renderer.isOpen, true, 're-entry repaints immediately');
 });
 
 test('a song without lyrics still shows the waiting placeholder', async () => {
@@ -153,7 +179,7 @@ test('a song without lyrics still shows the waiting placeholder', async () => {
   play(0);
   await app.tick();
   assert.equal(renderer.isOpen, true);
-  assert.equal(renderer.state.updates.at(-1).current, '等待 MD3Music 歌词');
+  assert.equal(renderer.state.updates.at(-1).current, '等待音乐歌词');
 });
 
 test('leaving the page does not fight the user while the same song keeps playing', async () => {
@@ -190,20 +216,25 @@ test('a tap on the glasses repaints the suppressed page immediately', async () =
   assert.equal(renderer.isOpen, true);
 });
 
-test('resuming or switching songs brings the suppressed page back', async () => {
+test('switching songs does not force the page back; only a re-entry does', async () => {
   const { app, renderer, play, pause, advance } = harness();
   play(0);
   await app.tick();
   renderer.markClosed();
-  app.suppressAutoShow();
+  app.onForegroundExit();
   await app.tick();
   assert.equal(renderer.isOpen, false);
 
-  // Next song: different title + different first line.
+  // Next song: different title + different first line, page stays closed.
   advance(100);
   pause();
   await app.tick();
   play(0);
   await app.tick();
-  assert.equal(renderer.isOpen, true, 'a new playback session reopens the page');
+  assert.equal(renderer.isOpen, false, 'a new song must not steal the foreground');
+
+  app.onForegroundEnter();
+  advance(10);
+  await app.tick();
+  assert.equal(renderer.isOpen, true, 're-entry reopens the page');
 });

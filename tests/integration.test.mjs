@@ -136,7 +136,7 @@ test('real transport: paused page closes after the hide delay and reopens on res
   }
 });
 
-test('real transport: a dead bridge behaves exactly like a pause', async () => {
+test('real transport: a dead bridge keeps the page briefly, then closes it', async () => {
   const bridge = await startBridge(() => ({ status: 500, body: { error: 'boom' } }));
   try {
     let clock = 1_000;
@@ -150,6 +150,10 @@ test('real transport: a dead bridge behaves exactly like a pause', async () => {
     // Pretend a page is already up, then let the bridge fail twice.
     await renderer.update({ current: 'x' });
     await app.tick();
+    clock += 10_000;
+    await app.tick();
+    assert.equal(renderer.calls.close, 0, 'grace window keeps the last frame');
+
     clock += 10_000;
     await app.tick();
     assert.equal(renderer.calls.close, 1);

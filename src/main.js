@@ -38,6 +38,13 @@ function describeError(error) {
   return error.message || String(error);
 }
 
+/** The bridge reports which music app it is running inside. */
+function describeSource(pkg) {
+  if (pkg === 'com.netease.cloudmusic') return '（网易云音乐）';
+  if (pkg === 'com.md3music.md3music' || pkg === 'com.apple.android.music') return '（MD3Music）';
+  return '';
+}
+
 async function boot() {
   // 先把裸 DOM 的状态写出来：即使 SDK 初始化失败，这一页也不是空白。
   ui.setBridge('warn', '正在等待 Even App 桥接…');
@@ -79,23 +86,32 @@ async function boot() {
     readLyrics: createBridgeClient(),
     observe: (snapshot) => {
       if (snapshot.error) {
-        ui.setBridge('bad', `读歌词失败：${describeError(snapshot.error)}`);
-        ui.setPlayback(null);
+        const seconds = Math.round((snapshot.silentFor ?? 0) / 1000);
+        ui.setBridge('warn', `桥接无响应 ${seconds}s（音乐 App 可能被系统冻结，画面先保留）`);
+        ui.setGlasses(
+          renderer.isOpen ? 'open' : 'closed',
+          renderer.isOpen ? `画面保留中（${renderer.shapeName}）` : '等待桥接恢复',
+        );
         return;
       }
       const { payload, view } = snapshot;
       const total = Array.isArray(payload?.lines) ? payload.lines.length : 0;
-      ui.setBridge('ok', `已连通，歌词 ${total} 句`);
+      ui.setBridge('ok', `已连通${describeSource(payload?.package)}，歌词 ${total} 句`);
       ui.setSong(payload?.title, payload?.artist);
       ui.setPlayback(!!payload?.isPlaying, payload?.positionMs, payload?.durationMs);
       ui.setLineProgress(view?.index >= 0 ? view.index + 1 : null, total);
       ui.setLines(view);
-      ui.setGlasses(
-        renderer.isOpen ? 'open' : 'closed',
-        renderer.isOpen
-          ? `已推送到眼镜（${renderer.shapeName}）`
-          : '未推送到眼镜（未播放或已收起）',
-      );
+      if (renderer.isOpen) {
+        ui.setGlasses('open', `已推送到眼镜（${renderer.shapeName}）`);
+      } else if (snapshot.detached) {
+        ui.setGlasses('closed', '眼镜页已收起（在眼镜上重新进入本插件即恢复）');
+      } else if (snapshot.suppressed) {
+        ui.setGlasses('closed', '暂不推送（20 秒后自动恢复，点一下眼镜也会恢复）');
+      } else if (snapshot.paused) {
+        ui.setGlasses('closed', '已暂停（10 秒后自动收起）');
+      } else {
+        ui.setGlasses('closed', '正在重建眼镜页面…');
+      }
     },
     logger: {
       warn: (...args) => say(`app.warn ${args.map(String).join(' ')}`),
@@ -111,6 +127,8 @@ async function boot() {
         app.onForegroundExit();
       } else if (type === 6 || type === 7) {
         app.suppressAutoShow();
+      } else if (type === 4) {
+        app.onForegroundEnter();
       } else {
         app.onGlassesEvent();
       }

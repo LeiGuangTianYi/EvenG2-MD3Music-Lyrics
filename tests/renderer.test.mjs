@@ -105,3 +105,88 @@ test('markClosed forgets the page without another bluetooth call', async () => {
   assert.equal(renderer.isOpen, false);
   assert.equal(bridge.calls.filter((call) => call.type === 'shutdown').length, 0);
 });
+
+test('heartbeat re-writes the current row so the host cannot idle the page away', async () => {
+  let clock = 1000;
+  const bridge = fakeBridge();
+  const renderer = createRenderer(bridge, { logger: silent, now: () => clock });
+
+  await renderer.update({ previous: 'A', current: 'B', next: 'C' });
+  bridge.calls.length = 0;
+
+  clock += 4000;
+  await renderer.update({ previous: 'A', current: 'B', next: 'C' });
+  assert.equal(bridge.calls.length, 0, 'below the heartbeat interval: stay quiet');
+
+  clock += 1500;
+  await renderer.update({ previous: 'A', current: 'B', next: 'C' });
+  assert.equal(bridge.calls.length, 1);
+  assert.equal(bridge.calls[0].patch.containerID, 2);
+  assert.equal(bridge.calls[0].patch.content, 'B');
+});
+
+test('two refused writes mean the page is gone: force a rebuild', async () => {
+  let clock = 1000;
+  const calls = [];
+  let refuse = false;
+  const bridge = {
+    async createStartUpPageContainer() {
+      calls.push('create');
+      return 0;
+    },
+    async textContainerUpgrade() {
+      calls.push('upgrade');
+      return refuse ? 1 : true;
+    },
+    async shutDownPageContainer(mode) {
+      calls.push(`shutdown:${mode}`);
+      return true;
+    },
+  };
+  const renderer = createRenderer(bridge, { logger: silent, now: () => clock });
+  await renderer.update({ previous: 'A', current: 'B', next: 'C' });
+  assert.equal(renderer.isOpen, true);
+
+  refuse = true;
+  clock += 100;
+  await renderer.update({ previous: 'A', current: 'B2', next: 'C' });
+  assert.equal(renderer.isOpen, true, 'one refusal could just be congestion');
+
+  clock += 100;
+  await renderer.update({ previous: 'A', current: 'B3', next: 'C' });
+  assert.equal(renderer.isOpen, false);
+  assert.ok(calls.includes('shutdown:1'), 'force shutdown the zombie page');
+
+  refuse = false;
+  clock += 7000;
+  await renderer.update({ previous: 'A', current: 'B3', next: 'C' });
+  assert.equal(renderer.isOpen, true, 'and open a fresh one');
+});
+
+test('a rejected create is retried once after a forced shutdown', async () => {
+  let clock = 1000;
+  const calls = [];
+  let accept = false;
+  const bridge = {
+    async createStartUpPageContainer() {
+      calls.push('create');
+      return accept ? 0 : 1;
+    },
+    async textContainerUpgrade() {
+      return true;
+    },
+    async shutDownPageContainer(mode) {
+      calls.push(`shutdown:${mode}`);
+      return true;
+    },
+  };
+  const renderer = createRenderer(bridge, { logger: silent, now: () => clock });
+  await renderer.update({ previous: 'A', current: 'B', next: 'C' });
+  assert.equal(renderer.isOpen, false);
+  assert.ok(calls.includes('shutdown:1'), 'clears a page we cannot see');
+
+  accept = true;
+  clock += 2000;
+  await renderer.update({ previous: 'A', current: 'B', next: 'C' });
+  assert.equal(renderer.isOpen, true);
+});

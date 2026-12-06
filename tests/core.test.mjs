@@ -63,7 +63,7 @@ test('buildView exposes previous / current / next around the edges', () => {
   assert.deepEqual(buildView(lines, 100), { index: 0, previous: '', current: 'A', next: 'B' });
   assert.deepEqual(buildView(lines, 1200), { index: 1, previous: 'A', current: 'B', next: 'C' });
   assert.deepEqual(buildView(lines, 2800), { index: 2, previous: 'B', current: 'C', next: '' });
-  assert.equal(buildView([], 0).current, '等待 MD3Music 歌词');
+  assert.equal(buildView([], 0).current, '等待音乐歌词');
 });
 
 test('positionAt extrapolates while playing and freezes while paused', () => {

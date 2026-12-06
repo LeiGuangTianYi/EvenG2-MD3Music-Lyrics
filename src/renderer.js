@@ -17,6 +17,17 @@ const FULL_SCREEN = [{ key: 'current', id: 1, name: 'current-line', x: 0, y: 0, 
 /** 单容器兜底：居中一行。 */
 const ONE_ROW = [{ key: 'current', id: 1, name: 'current-line', x: 24, y: 118, width: 528, height: 60, color: BRIGHT }];
 
+/**
+ * 心跳：播放中即使歌词没变，也每 5 秒把当前句重写一次。
+ * 两次作用：① 让宿主的眼镜页不会因为「长时间没有 BLE 写入」被回收；
+ * ② 这次重写本身就是一次探活 —— 页面被宿主悄悄关掉时，写入会返回非 0，
+ *    我们据此立刻重建，而不是一直往一个不存在的容器里写。
+ */
+const KEEPALIVE_MS = 5000;
+
+/** 重建页面之间的最小间隔，避免在宿主抽风时反复开关页。 */
+const RECOVER_GAP_MS = 6000;
+
 function buildText(row, content, extra) {
   const base = {
     xPosition: row.x,
@@ -87,46 +98,89 @@ export function pageObject(view) {
   return payloadFor(CANDIDATES[0], view);
 }
 
-function isSuccess(result) {
-  return result === 0 || (typeof result === 'string' && result.toLowerCase() === 'success');
+function isOk(result) {
+  if (result === undefined || result === null) return true; // 老宿主不返回值
+  if (result === true || result === 0) return true;
+  if (typeof result === 'string') {
+    const text = result.toLowerCase();
+    return text === 'success' || text === 'ok' || text === '0';
+  }
+  if (typeof result === 'object') {
+    const code = result.code ?? result.result ?? result.status;
+    return code === undefined || code === 0;
+  }
+  return false;
 }
 
 /**
  * Owns the glasses page: negotiates a page shape the host accepts, creates it on
  * demand, patches only the rows that changed (each patch is a Bluetooth round trip),
- * and tears it down when playback stops.
+ * and keeps itself alive.
+ *
+ * 断连的根因不是「蓝牙断了」，而是宿主可以在不通知我们的情况下把页面收掉
+ * （闲置回收、前台切换、系统清理）。以前我们只在 pageOpen=false 时才重建，
+ * 而 pageOpen 只是我们自己的记忆，于是会出现「App 里一切正常、眼镜一片空白」。
+ * 现在每一次写入都是探活：写入被拒就认为页面已经不在，走一次强制重建。
  */
-export function createRenderer(bridge, { logger = console } = {}) {
+export function createRenderer(bridge, { logger = console, now = Date.now } = {}) {
   let pageOpen = false;
   let active = null; // the CANDIDATES entry the host accepted
   let nextRetryAt = 0;
+  let lastResetAt = -Infinity;
+  let lastPaintAt = now();
+  let failStreak = 0;
   const shown = { previous: undefined, current: undefined, next: undefined };
 
   function activeRows() {
     return active?.rows ?? LAYOUT;
   }
 
-  function markShown(view) {
-    for (const row of activeRows()) shown[row.key] = clampLine(view[row.key]);
+  function forgetShown() {
+    for (const row of activeRows()) shown[row.key] = undefined;
   }
 
   async function attempt(candidate, view) {
-    const result = await bridge.createStartUpPageContainer(payloadFor(candidate, view));
+    let result;
+    try {
+      result = await bridge.createStartUpPageContainer(payloadFor(candidate, view));
+    } catch (error) {
+      logger.warn?.(`[g2-lyrics] shape ${candidate.name} threw ${error?.message ?? error}`);
+      return false;
+    }
     logger.info?.(`[g2-lyrics] shape ${candidate.name} -> ${result}`);
-    if (isSuccess(result)) return true;
+    if (isOk(result)) return true;
     logger.warn?.(`[g2-lyrics] shape ${candidate.name} rejected ${result}`);
     // 刻意不在这里 shutDownPageContainer：宿主对「已存在的页面」重创建也会回
-    // invalid，盲目关页会把正在正常显示的那一页一起清掉。
+    // invalid，盲目关页会把正在正常显示的那一页一起清掉。强制关页只在
+    // openPage 里所有候选都被拒之后做一次。
     return false;
   }
 
+  /** 强制关闭宿主侧可能残留的僵尸页，然后重新协商形状。 */
+  async function hardReset(reason) {
+    if (now() - lastResetAt < RECOVER_GAP_MS) return false;
+    lastResetAt = now();
+    pageOpen = false;
+    failStreak = 0;
+    forgetShown();
+    logger.info?.(`[g2-lyrics] hard reset (${reason})`);
+    try {
+      await bridge.shutDownPageContainer(1); // 1 = 强制关闭
+    } catch (error) {
+      logger.warn?.('[g2-lyrics] force shutdown failed', error);
+    }
+    nextRetryAt = 0;
+    return true;
+  }
+
   async function openPage(view) {
-    if (Date.now() < nextRetryAt) return false;
+    if (now() < nextRetryAt) return false;
     const order = active ? [active, ...CANDIDATES.filter((c) => c !== active)] : CANDIDATES;
     for (const candidate of order) {
       if (await attempt(candidate, view)) {
         active = candidate;
         pageOpen = true;
+        failStreak = 0;
         // 不调用 markShown：让第一次 update 把三行都重新刷一遍，并带上各自的
         // 亮度（当前句 4、上下句 2）。创建时可选的 textColor 在部分宿主上会被忽略，
         // 升级阶段再明确给一次最稳。
@@ -134,38 +188,85 @@ export function createRenderer(bridge, { logger = console } = {}) {
         return true;
       }
     }
-    nextRetryAt = Date.now() + 4000;
+
+    // 所有形状都被拒：最常见的原因是宿主持有一张我们看不见的旧页面。
+    // 强制关一次，再试一整轮；这一轮也失败就退避重试，绝不无限刷。
+    if (await hardReset('all shapes rejected')) {
+      for (const candidate of order) {
+        if (await attempt(candidate, view)) {
+          active = candidate;
+          pageOpen = true;
+          logger.info?.(`[g2-lyrics] page reopened after reset with ${candidate.name}`);
+          return true;
+        }
+      }
+    }
+    nextRetryAt = now() + 1500;
     return false;
+  }
+
+  function writeRow(row, text) {
+    return bridge.textContainerUpgrade({
+      containerID: row.id,
+      containerName: row.name,
+      contentOffset: 0,
+      contentLength: text.length,
+      content: text,
+      textColor: row.color,
+    });
   }
 
   async function update(view) {
     if (!pageOpen && !(await openPage(view))) return false;
-    const patches = [];
+
+    const writes = []; // { row, text }
     for (const row of activeRows()) {
-      const next = clampLine(view[row.key]);
-      if (shown[row.key] === next) continue;
-      patches.push(
-        bridge.textContainerUpgrade({
-          containerID: row.id,
-          containerName: row.name,
-          contentOffset: 0,
-          contentLength: next.length,
-          content: next,
-          textColor: row.color,
-        }),
-      );
-      shown[row.key] = next;
+      const text = clampLine(view[row.key]);
+      if (shown[row.key] === text) continue;
+      writes.push({ row, text });
     }
-    const results = await Promise.all(patches);
-    const refused = results.filter((ok) => ok === false).length;
-    if (refused) logger.warn?.(`[g2-lyrics] ${refused} upgrades refused`);
-    return true;
+
+    // 没有新句子时也要定期打一发心跳（探活 + 预热页面）。
+    if (!writes.length && now() - lastPaintAt >= KEEPALIVE_MS) {
+      const row = activeRows().find((item) => item.key === 'current') ?? activeRows()[0];
+      writes.push({ row, text: clampLine(view[row.key]) });
+    }
+    if (!writes.length) return true;
+
+    let results;
+    try {
+      results = await Promise.all(writes.map(({ row, text }) => writeRow(row, text).catch((error) => error)));
+    } catch (error) {
+      results = writes.map(() => error);
+    }
+
+    let refused = 0;
+    results.forEach((result, index) => {
+      if (isOk(result)) {
+        shown[writes[index].row.key] = writes[index].text;
+      } else {
+        refused += 1;
+      }
+    });
+
+    if (!refused) {
+      failStreak = 0;
+      lastPaintAt = now();
+      return true;
+    }
+
+    failStreak += 1;
+    logger.warn?.(`[g2-lyrics] ${refused}/${writes.length} writes refused`);
+    // 一次失败可能只是蓝牙拥塞；连续两次说明页面真的不在了。
+    if (failStreak >= 2) await hardReset('writes refused');
+    return false;
   }
 
   async function close() {
     if (!pageOpen) return false;
     pageOpen = false;
-    for (const row of activeRows()) shown[row.key] = undefined;
+    forgetShown();
+    failStreak = 0;
     try {
       await bridge.shutDownPageContainer(0);
     } catch (error) {
@@ -178,12 +279,14 @@ export function createRenderer(bridge, { logger = console } = {}) {
     update,
     close,
     reset() {
-      for (const row of activeRows()) shown[row.key] = undefined;
+      forgetShown();
+      lastPaintAt = 0; // 下一帧立刻整屏重绘
     },
     /** The OS tore the page down behind our back (user left via the glasses menu). */
     markClosed() {
       pageOpen = false;
-      for (const row of activeRows()) shown[row.key] = undefined;
+      forgetShown();
+      failStreak = 0;
     },
     get isOpen() {
       return pageOpen;

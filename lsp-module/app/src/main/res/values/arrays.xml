@@ -6,5 +6,6 @@
     <string-array name="xposedscope">
         <item>com.md3music.md3music</item>
         <item>com.apple.android.music</item>
+            <item>com.netease.cloudmusic</item>
     </string-array>
 </resources>

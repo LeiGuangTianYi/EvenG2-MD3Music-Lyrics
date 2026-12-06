@@ -1,5 +1,6 @@
 package com.personal.g2lyricsbridge;
 
+import android.media.MediaMetadata;
 import android.media.session.PlaybackState;
 import android.os.SystemClock;
 import android.util.Log;
@@ -75,7 +76,11 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
      * the module silently does nothing for half the installs.
      */
     private static final Set<String> TARGET_PACKAGES = Collections.unmodifiableSet(
-            new HashSet<>(Arrays.asList("com.md3music.md3music", "com.apple.android.music")));
+            new HashSet<>(Arrays.asList("com.md3music.md3music", "com.apple.android.music",
+                    "com.netease.cloudmusic")));
+
+    /** NetEase Cloud Music: a different lyric pipeline (model objects, not a Dart Map). */
+    private static final String NETEASE = "com.netease.cloudmusic";
 
     /** Fast path: present in the 6.3.0 release; absent (renamed) in 6.4.1. */
     private static final String[] DISPATCHER_CANDIDATES = {"androidx.lifecycle.m"};
@@ -101,7 +106,11 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
         server.start();
 
         hookPlaybackState(lpparam, store);
-        hookLyricSource(lpparam, store);
+        if (NETEASE.equals(lpparam.packageName)) {
+            NeteaseLyricHook.install(lpparam.classLoader, store);
+        } else {
+            hookLyricSource(lpparam, store);
+        }
     }
 
     // ── playback state ────────────────────────────────────────────────────────────
@@ -120,6 +129,21 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": MediaSession.setPlaybackState hooked");
         } catch (Throwable error) {
             XposedBridge.log(TAG + ": MediaSession hook failed: " + error);
+        }
+
+        try {
+            XposedHelpers.findAndHookMethod("android.media.session.MediaSession", lpparam.classLoader,
+                    "setMetadata", MediaMetadata.class, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam param) {
+                            Object meta = param.args[0];
+                            if (meta instanceof MediaMetadata) {
+                                store.setMetadata((MediaMetadata) meta);
+                            }
+                        }
+                    });
+            XposedBridge.log(TAG + ": MediaSession.setMetadata hooked");
+        } catch (Throwable error) {
+            XposedBridge.log(TAG + ": MediaSession metadata hook failed: " + error);
         }
     }
 
@@ -538,6 +562,20 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
             }
         }
 
+        /**
+         * NetEase path: the lyric timeline comes from {@code LyricInfo}, while title/artist/
+         * playhead arrive from the framework MediaSession hooks. Only the lines and a status
+         * line are owned here, so a metadata update must not be overwritten by an empty value.
+         */
+        void setExternalSong(List<LyricMapParser.Line> newLines, String detail) {
+            if (newLines == null || newLines.isEmpty()) return;
+            synchronized (lock) {
+                lines = newLines;
+                revision++;
+                status = detail;
+            }
+        }
+
         void markLyricHook(String detail) {
             synchronized (lock) {
                 lyricHookReady = true;
@@ -708,6 +746,24 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
             }
         }
 
+        /**
+         * Title/artist/duration straight from the framework session. Names here are
+         * framework constants, so this keeps working when an app renames its own classes.
+         */
+        void setMetadata(MediaMetadata meta) {
+            if (meta == null) return;
+            CharSequence title = meta.getText(MediaMetadata.METADATA_KEY_TITLE);
+            CharSequence artist = meta.getText(MediaMetadata.METADATA_KEY_ARTIST);
+            long duration = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
+            if (title == null || title.length() == 0) return;
+            synchronized (lock) {
+                this.title = title.toString();
+                this.artist = artist == null ? "" : artist.toString();
+                if (duration > 0) this.durationMs = duration;
+                revision++;
+            }
+        }
+
         void setPlaybackArgs(Long positionMs, Boolean isPlaying) {
             long position = positionMs == null ? 0 : Math.max(0, positionMs);
             boolean playingNow = isPlaying != null && isPlaying;
@@ -756,6 +812,7 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
                 root.put("durationMs", durationMs);
                 root.put("title", title);
                 root.put("artist", artist);
+                root.put("package", packageName);
                 JSONArray array = new JSONArray();
                 for (LyricMapParser.Line line : lines) {
                     JSONObject item = new JSONObject();
@@ -819,36 +876,45 @@ public final class Md3LyricsHook implements IXposedHookLoadPackage {
         }
 
         private void acceptLoop(String host, boolean required) {
-            ServerSocket socket;
-            try {
-                socket = new ServerSocket();
-            } catch (Throwable error) {
-                Log.e(TAG, "bridge socket create failed", error);
-                return;
-            }
-            try {
-                socket.setReuseAddress(true);
-                socket.bind(new InetSocketAddress(InetAddress.getByName(host), PORT));
-                Log.i(TAG, "bridge bound to " + host + ":" + PORT);
-            } catch (Throwable error) {
-                Log.e(TAG, "bridge bind failed on " + host, error);
-                closeQuietly(socket);
-                if (required) {
-                    Log.e(TAG, "primary loopback listener unavailable; plugin cannot connect");
+            // 监听线程必须自己活着：一次 accept 异常（进程被挂起后连接堆积、fd 被回收）
+            // 就让整个桥接彻底静默，插件那边只会看到「读歌词失败」。
+            int failures = 0;
+            while (true) {
+                ServerSocket socket = null;
+                try {
+                    socket = new ServerSocket();
+                    socket.setReuseAddress(true);
+                    // backlog 收小：宿主冻结时不会再堆出几十个等不到的连接。
+                    socket.bind(new InetSocketAddress(InetAddress.getByName(host), PORT), 16);
+                    failures = 0;
+                    Log.i(TAG, "bridge bound to " + host + ":" + PORT);
+                    while (true) {
+                        Socket client = socket.accept();
+                        try {
+                            client.setSoTimeout(8000);
+                        } catch (Throwable ignoredTimeout) {
+                            // 不支持就算了，worker 线程自己会结束。
+                        }
+                        Thread worker = new Thread(() -> handle(client), "G2LyricsBridge-conn");
+                        worker.setDaemon(true);
+                        worker.start();
+                    }
+                } catch (Throwable error) {
+                    failures++;
+                    if (failures <= 3 || failures % 30 == 0) {
+                        Log.w(TAG, "bridge listener restart #" + failures + " on " + host + ": " + error);
+                    }
+                    closeQuietly(socket);
+                    if (failures == 1 && required) {
+                        Log.e(TAG, "primary loopback listener unavailable; retrying");
+                    }
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                 }
-                return;
-            }
-            try {
-                while (true) {
-                    Socket client = socket.accept();
-                    Thread worker = new Thread(() -> handle(client), "G2LyricsBridge-conn");
-                    worker.setDaemon(true);
-                    worker.start();
-                }
-            } catch (Throwable error) {
-                Log.e(TAG, "bridge server stopped on " + host, error);
-            } finally {
-                closeQuietly(socket);
             }
         }
 

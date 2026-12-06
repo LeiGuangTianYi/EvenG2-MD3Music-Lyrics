@@ -106,7 +106,7 @@ export function findLineIndex(lines, position) {
 export function buildView(lines, position) {
   const index = findLineIndex(lines, position);
   if (index < 0) {
-    return { index: -1, previous: '', current: '等待 MD3Music 歌词', next: '' };
+    return { index: -1, previous: '', current: '等待音乐歌词', next: '' };
   }
   return {
     index,
